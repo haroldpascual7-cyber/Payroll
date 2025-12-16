@@ -1,0 +1,36 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('deductions', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('employee_id')->constrained()->onDelete('cascade');
+            $table->foreignId('payroll_id')->nullable()->constrained()->onDelete('cascade');
+            $table->string('deduction_type'); // SSS, PhilHealth, Pag-IBIG, Tax, Other
+            $table->string('description');
+            $table->decimal('amount', 10, 2);
+            $table->enum('frequency', ['Monthly', 'One-time'])->default('Monthly');
+            $table->date('effective_date');
+            $table->date('end_date')->nullable();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        Schema::dropIfExists('deductions');
+    }
+};

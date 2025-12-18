@@ -54,33 +54,11 @@ class AttendanceController extends Controller
         ]);
 
         $attendanceDate = Carbon::parse($validated['attendance_date']);
-        $timeIn = $validated['time_in'] ? Carbon::parse($validated['time_in']) : null;
-        $timeOut = $validated['time_out'] ? Carbon::parse($validated['time_out']) : null;
-
-        // Calculate hours worked
-        $hoursWorked = 0;
-        $overtimeHours = 0;
-        $nightDifferentialHours = 0;
-
-        if ($timeIn && $timeOut) {
-            $totalMinutes = $timeOut->diffInMinutes($timeIn);
-            $hoursWorked = $totalMinutes / 60;
-            
-            // Calculate overtime (beyond 8 hours)
-            if ($hoursWorked > 8) {
-                $overtimeHours = $hoursWorked - 8;
-                $hoursWorked = 8;
-            }
-
-            // Calculate night differential (10 PM - 6 AM)
-            $nightStart = $attendanceDate->copy()->setTime(22, 0);
-            $nightEnd = $attendanceDate->copy()->addDay()->setTime(6, 0);
-            
-            if ($timeIn->lt($nightEnd) && $timeOut->gt($nightStart)) {
-                $nightMinutes = min($timeOut->diffInMinutes($nightStart), $nightEnd->diffInMinutes($timeIn));
-                $nightDifferentialHours = max(0, $nightMinutes / 60);
-            }
-        }
+        [$hoursWorked, $overtimeHours, $nightDifferentialHours, $timeIn, $timeOut] = $this->calculateWorkHours(
+            $attendanceDate,
+            $validated['time_in'] ?? null,
+            $validated['time_out'] ?? null
+        );
 
         Attendance::updateOrCreate(
             [
@@ -123,7 +101,17 @@ class AttendanceController extends Controller
             'remarks' => 'nullable|string',
         ]);
 
-        $attendance->update($validated);
+        [$hoursWorked, $overtimeHours, $nightDifferentialHours, $timeIn, $timeOut] = $this->calculateWorkHours(
+            $attendance->attendance_date,
+            $validated['time_in'] ?? null,
+            $validated['time_out'] ?? null
+        );
+
+        $attendance->update(array_merge($validated, [
+            'hours_worked' => $hoursWorked,
+            'overtime_hours' => $overtimeHours,
+            'night_differential_hours' => $nightDifferentialHours,
+        ]));
         return redirect()->route('attendances.index')->with('success', 'Attendance updated successfully.');
     }
 
@@ -169,30 +157,13 @@ class AttendanceController extends Controller
                 }
 
                 $attendanceDate = Carbon::parse($date);
-                $timeInCarbon = $timeIn ? Carbon::parse($timeIn) : null;
-                $timeOutCarbon = $timeOut ? Carbon::parse($timeOut) : null;
+                [$hoursWorked, $overtimeHours, $nightDifferentialHours, $timeInCarbon, $timeOutCarbon] = $this->calculateWorkHours(
+                    $attendanceDate,
+                    $timeIn,
+                    $timeOut
+                );
 
-                $hoursWorked = 0;
-                $overtimeHours = 0;
-                $nightDifferentialHours = 0;
-
-                if ($timeInCarbon && $timeOutCarbon && $timeOutCarbon->gt($timeInCarbon)) {
-                    $totalMinutes = $timeOutCarbon->diffInMinutes($timeInCarbon);
-                    $hoursWorked = $totalMinutes / 60;
-
-                    if ($hoursWorked > 8) {
-                        $overtimeHours = $hoursWorked - 8;
-                        $hoursWorked = 8;
-                    }
-
-                    $nightStart = $attendanceDate->copy()->setTime(22, 0);
-                    $nightEnd = $attendanceDate->copy()->addDay()->setTime(6, 0);
-
-                    if ($timeInCarbon->lt($nightEnd) && $timeOutCarbon->gt($nightStart)) {
-                        $nightMinutes = min($timeOutCarbon->diffInMinutes($nightStart), $nightEnd->diffInMinutes($timeInCarbon));
-                        $nightDifferentialHours = max(0, $nightMinutes / 60);
-                    }
-                } else {
+                if (!$timeInCarbon || !$timeOutCarbon) {
                     $invalidRows++;
                     continue;
                 }
@@ -231,5 +202,43 @@ class AttendanceController extends Controller
         ]);
 
         return redirect()->route('attendances.index')->with('success', 'Attendance file imported with validation.');
+    }
+
+    /**
+     * Calculate worked, overtime, and night differential hours from time inputs.
+     */
+    private function calculateWorkHours(Carbon $attendanceDate, ?string $timeInInput, ?string $timeOutInput): array
+    {
+        if (!$timeInInput || !$timeOutInput) {
+            return [0, 0, 0, null, null];
+        }
+
+        // Pin times to the attendance date to avoid cross-day mismatches and allow overnight shifts.
+        $timeIn = Carbon::parse($attendanceDate->format('Y-m-d') . ' ' . $timeInInput);
+        $timeOut = Carbon::parse($attendanceDate->format('Y-m-d') . ' ' . $timeOutInput);
+
+        // Handle overnight shifts by rolling time out to the next day when needed.
+        if ($timeOut->lessThan($timeIn)) {
+            $timeOut->addDay();
+        }
+
+        $minutesWorked = max(0, $timeIn->diffInMinutes($timeOut, false));
+        $hoursWorked = $minutesWorked / 60;
+        $overtimeHours = max(0, $hoursWorked - 8);
+
+        // Night differential window: 10 PM - 6 AM (next day)
+        $nightStart = $attendanceDate->copy()->setTime(22, 0);
+        $nightEnd = $attendanceDate->copy()->addDay()->setTime(6, 0);
+
+        $nightMinutes = 0;
+        if ($timeIn->lt($nightEnd) && $timeOut->gt($nightStart)) {
+            $nightWindowStart = $timeIn->copy()->max($nightStart);
+            $nightWindowEnd = $timeOut->copy()->min($nightEnd);
+            $nightMinutes = max(0, $nightWindowEnd->diffInMinutes($nightWindowStart, false));
+        }
+
+        $nightDifferentialHours = $nightMinutes / 60;
+
+        return [$hoursWorked, $overtimeHours, $nightDifferentialHours, $timeIn, $timeOut];
     }
 }
